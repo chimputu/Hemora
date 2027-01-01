@@ -551,14 +551,27 @@ router.get("/facilities/:id", requirePermission({ facility: ["read"] }), async (
 
 const VALID_FACILITY_TYPES = ["Hospital", "Clinic", "Blood Bank", "Health Center", "Mobile Unit"];
 
+function parseCoordinate(value: unknown, min: number, max: number): { value: number | null; valid: boolean } {
+    if (value === undefined || value === null || value === "") {
+        return { value: null, valid: true };
+    }
+    const num = Number(value);
+    if (!Number.isFinite(num) || num < min || num > max) {
+        return { value: null, valid: false };
+    }
+    return { value: num, valid: true };
+}
+
 // 8b. POST Create Facility (ADMIN, MANAGER only)
 router.post("/facilities", requirePermission({ facility: ["create"] }), async (req, res) => {
     try {
-        const { name, type, address, phone } = req.body as {
+        const { name, type, address, phone, latitude, longitude } = req.body as {
             name: string;
             type: string;
             address?: string;
             phone?: string;
+            latitude?: number | string | null;
+            longitude?: number | string | null;
         };
 
         if (!name || !type) {
@@ -570,12 +583,23 @@ router.post("/facilities", requirePermission({ facility: ["create"] }), async (r
             return res.status(400).json({ error: `Invalid type. Must be one of: ${VALID_FACILITY_TYPES.join(", ")}` });
         }
 
+        const parsedLat = parseCoordinate(latitude, -90, 90);
+        if (!parsedLat.valid) {
+            return res.status(400).json({ error: "latitude must be a number between -90 and 90" });
+        }
+        const parsedLng = parseCoordinate(longitude, -180, 180);
+        if (!parsedLng.valid) {
+            return res.status(400).json({ error: "longitude must be a number between -180 and 180" });
+        }
+
         const facility = await prisma.facility.create({
             data: {
                 name,
                 type,
                 address: address || null,
                 phone: phone || null,
+                latitude: parsedLat.value,
+                longitude: parsedLng.value,
             },
         });
 
@@ -593,11 +617,13 @@ router.post("/facilities", requirePermission({ facility: ["create"] }), async (r
 router.put("/facilities/:id", requirePermission({ facility: ["create"] }), async (req, res) => {
     try {
         const facilityId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-        const { name, type, address, phone } = req.body as {
+        const { name, type, address, phone, latitude, longitude } = req.body as {
             name?: string;
             type?: string;
             address?: string | null;
             phone?: string | null;
+            latitude?: number | string | null;
+            longitude?: number | string | null;
         };
 
         const existing = await prisma.facility.findUnique({ where: { id: facilityId } });
@@ -618,11 +644,27 @@ router.put("/facilities/:id", requirePermission({ facility: ["create"] }), async
             type?: string;
             address?: string | null;
             phone?: string | null;
+            latitude?: number | null;
+            longitude?: number | null;
         } = {};
         if (name !== undefined) updateData.name = name.trim();
         if (type !== undefined) updateData.type = type;
         if (address !== undefined) updateData.address = address || null;
         if (phone !== undefined) updateData.phone = phone || null;
+        if (latitude !== undefined) {
+            const parsedLat = parseCoordinate(latitude, -90, 90);
+            if (!parsedLat.valid) {
+                return res.status(400).json({ error: "latitude must be a number between -90 and 90" });
+            }
+            updateData.latitude = parsedLat.value;
+        }
+        if (longitude !== undefined) {
+            const parsedLng = parseCoordinate(longitude, -180, 180);
+            if (!parsedLng.valid) {
+                return res.status(400).json({ error: "longitude must be a number between -180 and 180" });
+            }
+            updateData.longitude = parsedLng.value;
+        }
 
         const updated = await prisma.facility.update({
             where: { id: facilityId },
@@ -671,6 +713,80 @@ router.delete("/facilities/:id", requirePermission({ facility: ["create"] }), as
     } catch (error) {
         console.error(error);
         res.status(500).json({ error: "Failed to delete facility" });
+    }
+});
+
+// 8e. GET Transfusion Logs
+router.get("/transfusions", requirePermission({ transfusion: ["read"] }), async (_req, res) => {
+    try {
+        const logs = await prisma.transfusionLog.findMany({
+            orderBy: { createdAt: "desc" },
+            take: 50,
+            include: {
+                staff: { select: { id: true, name: true, role: true } },
+            },
+        });
+        res.json(logs);
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: "Failed to load transfusion logs" });
+    }
+});
+
+// 8f. POST Log Transfusion
+router.post("/transfusions", requirePermission({ transfusion: ["create"] }), async (req: AuthenticatedRequest, res) => {
+    try {
+        const { patientRef, bloodGroup, component, unitsUsed, vitalsStable, notes } = req.body as {
+            patientRef?: string;
+            bloodGroup?: BloodGroup;
+            component?: BloodComponent;
+            unitsUsed?: number | string;
+            vitalsStable?: boolean;
+            notes?: string | null;
+        };
+
+        if (typeof patientRef !== "string" || !patientRef.trim()) {
+            return res.status(400).json({ error: "patientRef is required" });
+        }
+
+        if (!bloodGroup || !ALL_GROUPS.includes(bloodGroup)) {
+            return res.status(400).json({ error: `Valid bloodGroup is required. Must be one of: ${ALL_GROUPS.join(", ")}` });
+        }
+
+        const validComponents: BloodComponent[] = ["WHOLE_BLOOD", "Packed_RBC", "PLASMA", "PLATELETS"];
+        const resolvedComponent: BloodComponent = component || "WHOLE_BLOOD";
+        if (!validComponents.includes(resolvedComponent)) {
+            return res.status(400).json({ error: `Invalid component. Must be one of: ${validComponents.join(", ")}` });
+        }
+
+        const parsedUnits = Number(unitsUsed);
+        if (!Number.isInteger(parsedUnits) || parsedUnits <= 0) {
+            return res.status(400).json({ error: "unitsUsed must be a positive integer" });
+        }
+
+        if (vitalsStable !== undefined && typeof vitalsStable !== "boolean") {
+            return res.status(400).json({ error: "vitalsStable must be a boolean" });
+        }
+
+        const log = await prisma.transfusionLog.create({
+            data: {
+                administeredBy: req.user!.id,
+                patientRef: patientRef.trim(),
+                bloodGroup,
+                component: resolvedComponent,
+                unitsUsed: parsedUnits,
+                vitalsStable: vitalsStable ?? true,
+                notes: typeof notes === "string" && notes.trim() ? notes.trim() : null,
+            },
+            include: {
+                staff: { select: { id: true, name: true, role: true } },
+            },
+        });
+
+        res.status(201).json(log);
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: "Failed to log transfusion" });
     }
 });
 

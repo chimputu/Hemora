@@ -77,6 +77,8 @@ export interface Facility {
   type: string;
   address: string | null;
   phone: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
   createdAt: string;
   _count?: { users: number; requisitions?: number };
   users?: Array<{
@@ -179,4 +181,21 @@ export interface SystemStats {
   totalDonationsThisWeek: number;
   totalDonationsPrevWeek: number;
   trendPercentChange: number;
+}
+
+export interface TransfusionLog {
+  id: string;
+  administeredBy: string;
+  patientRef: string;
+  bloodGroup: BloodGroup;
+  component: BloodComponent;
+  unitsUsed: number;
+  vitalsStable: boolean;
+  notes: string | null;
+  createdAt: string;
+  staff?: {
+    id: string;
+    name: string;
+    role: UserRole;
+  } | null;
 }

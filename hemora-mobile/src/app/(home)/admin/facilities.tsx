@@ -52,6 +52,8 @@ export default function FacilitiesAdminScreen() {
   const [type, setType] = useState<FacilityType>("Hospital");
   const [address, setAddress] = useState("");
   const [phone, setPhone] = useState("");
+  const [latitude, setLatitude] = useState("");
+  const [longitude, setLongitude] = useState("");
 
   const facilitiesQuery = useQuery({
     queryKey: ["facilities"],
@@ -59,16 +61,21 @@ export default function FacilitiesAdminScreen() {
   });
 
   const createMutation = useMutation({
-    mutationFn: () =>
-      hemoraFetch<Facility>("/api/hemora/facilities", {
+    mutationFn: () => {
+      const latTrim = latitude.trim();
+      const lngTrim = longitude.trim();
+      return hemoraFetch<Facility>("/api/hemora/facilities", {
         method: "POST",
         body: {
           name: name.trim(),
           type,
           address: address.trim() || undefined,
           phone: phone.trim() || undefined,
+          latitude: latTrim ? Number(latTrim) : undefined,
+          longitude: lngTrim ? Number(lngTrim) : undefined,
         },
-      }),
+      });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["facilities"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-counts"] });
@@ -77,6 +84,8 @@ export default function FacilitiesAdminScreen() {
       setType("Hospital");
       setAddress("");
       setPhone("");
+      setLatitude("");
+      setLongitude("");
       setShowForm(false);
       Alert.alert("Facility Added", "The new facility is now available.");
     },
@@ -104,6 +113,22 @@ export default function FacilitiesAdminScreen() {
       Alert.alert("Name Required", "Please enter the facility name.");
       return;
     }
+    const latTrim = latitude.trim();
+    const lngTrim = longitude.trim();
+    if (latTrim !== "") {
+      const parsedLat = Number(latTrim);
+      if (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90) {
+        Alert.alert("Invalid Latitude", "Latitude must be a number between -90 and 90.");
+        return;
+      }
+    }
+    if (lngTrim !== "") {
+      const parsedLng = Number(lngTrim);
+      if (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180) {
+        Alert.alert("Invalid Longitude", "Longitude must be a number between -180 and 180.");
+        return;
+      }
+    }
     createMutation.mutate();
   };
 
@@ -126,14 +151,22 @@ export default function FacilitiesAdminScreen() {
           <Text style={Typography.title}>Facilities</Text>
           <Text style={styles.subtitle}>Hospitals, clinics & blood banks</Text>
         </View>
-        {canCreate ? (
+        <View style={styles.headerActions}>
           <Button
-            title={showForm ? "Close" : "+ Add"}
-            variant={showForm ? "ghost" : "primary"}
-            onPress={() => setShowForm((v) => !v)}
+            title="View Map"
+            variant="secondary"
+            onPress={() => router.push("/(home)/map")}
             style={styles.headerBtn}
           />
-        ) : null}
+          {canCreate ? (
+            <Button
+              title={showForm ? "Close" : "+ Add"}
+              variant={showForm ? "ghost" : "primary"}
+              onPress={() => setShowForm((v) => !v)}
+              style={styles.headerBtn}
+            />
+          ) : null}
+        </View>
       </View>
 
       {facilitiesQuery.error ? (
@@ -183,6 +216,27 @@ export default function FacilitiesAdminScreen() {
             value={phone}
             onChangeText={setPhone}
           />
+
+          <View style={styles.coordsRow}>
+            <View style={styles.flex}>
+              <Input
+                label="Latitude (Optional)"
+                keyboardType="numbers-and-punctuation"
+                placeholder="-15.4326"
+                value={latitude}
+                onChangeText={setLatitude}
+              />
+            </View>
+            <View style={styles.flex}>
+              <Input
+                label="Longitude (Optional)"
+                keyboardType="numbers-and-punctuation"
+                placeholder="28.3133"
+                value={longitude}
+                onChangeText={setLongitude}
+              />
+            </View>
+          </View>
 
           <Button
             title="Create Facility"
@@ -264,7 +318,16 @@ export default function FacilitiesAdminScreen() {
               </View>
 
               <View style={styles.footerRow}>
-                <Badge label={facility.type} tone="info" />
+                <View style={styles.footerBadges}>
+                  <Badge label={facility.type} tone="info" />
+                  {typeof (facility as any).latitude === "number" &&
+                  typeof (facility as any).longitude === "number" ? (
+                    <View style={styles.pinIndicator}>
+                      <Ionicons name="location" size={12} color={Colors.success} />
+                      <Text style={styles.pinText}>Mapped</Text>
+                    </View>
+                  ) : null}
+                </View>
                 <Text style={styles.staffCount}>
                   {facility._count?.users ?? 0} staff member
                   {(facility._count?.users ?? 0) === 1 ? "" : "s"}
@@ -286,9 +349,12 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
   },
   headerText: { flex: 1 },
+  headerActions: { flexDirection: "row", alignItems: "center", gap: Spacing.xs },
   subtitle: { fontSize: 13, color: Colors.textSecondary, marginTop: 2 },
   headerBtn: { height: 38, paddingHorizontal: Spacing.md },
   formCard: { gap: Spacing.sm },
+  coordsRow: { flexDirection: "row", gap: Spacing.sm },
+  flex: { flex: 1 },
   chipLabel: { fontSize: 12, fontWeight: "600", color: Colors.textSecondary, marginTop: 2 },
   chipRow: { gap: Spacing.xs, paddingVertical: 4 },
   chip: {
@@ -323,5 +389,16 @@ const styles = StyleSheet.create({
     borderTopColor: Colors.border,
     paddingTop: Spacing.xs,
   },
+  footerBadges: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
+  pinIndicator: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    backgroundColor: Colors.successBg,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: Radius.full,
+  },
+  pinText: { fontSize: 10, fontWeight: "700", color: Colors.success },
   staffCount: { fontSize: 12, color: Colors.textSecondary, fontWeight: "500" },
 });

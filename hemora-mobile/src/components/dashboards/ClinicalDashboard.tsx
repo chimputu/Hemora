@@ -34,6 +34,7 @@ import {
   type BloodInventoryItem,
   type Requisition,
   type RequisitionStatus,
+  type TransfusionLog,
   type Urgency,
 } from "@/types/api";
 import {
@@ -61,6 +62,8 @@ export function ClinicalDashboard() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const canApprove = hasPermission(user?.role, "requisition", "approve");
+  const canReadTransfusions = hasPermission(user?.role, "transfusion", "read");
+  const canCreateTransfusion = hasPermission(user?.role, "transfusion", "create");
 
   const [showForm, setShowForm] = useState(false);
   const [bloodGroup, setBloodGroup] = useState<BloodGroup>("O_POS");
@@ -70,6 +73,14 @@ export function ClinicalDashboard() {
   const [patientName, setPatientName] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
 
+  const [showTransfusionForm, setShowTransfusionForm] = useState(false);
+  const [txPatientRef, setTxPatientRef] = useState("");
+  const [txBloodGroup, setTxBloodGroup] = useState<BloodGroup>("O_POS");
+  const [txComponent, setTxComponent] = useState<BloodComponent>("WHOLE_BLOOD");
+  const [txUnitsUsed, setTxUnitsUsed] = useState("1");
+  const [txVitalsStable, setTxVitalsStable] = useState(true);
+  const [txNotes, setTxNotes] = useState("");
+
   const inventoryQuery = useQuery({
     queryKey: ["inventory"],
     queryFn: () => hemoraFetch<BloodInventoryItem[]>("/api/hemora/inventory"),
@@ -78,6 +89,12 @@ export function ClinicalDashboard() {
   const requisitionsQuery = useQuery({
     queryKey: ["requisitions"],
     queryFn: () => hemoraFetch<Requisition[]>("/api/hemora/requisitions"),
+  });
+
+  const transfusionsQuery = useQuery({
+    queryKey: ["transfusions"],
+    queryFn: () => hemoraFetch<TransfusionLog[]>("/api/hemora/transfusions"),
+    enabled: canReadTransfusions,
   });
 
   const createMutation = useMutation({
@@ -109,6 +126,41 @@ export function ClinicalDashboard() {
     onError: (err: any) => Alert.alert("Error", err?.message || "Failed to create requisition"),
   });
 
+  const transfusionMutation = useMutation({
+    mutationFn: () => {
+      const trimmedRef = txPatientRef.trim();
+      if (!trimmedRef) {
+        throw new Error("Patient reference is required.");
+      }
+      const parsedUnits = Number(txUnitsUsed);
+      if (!Number.isInteger(parsedUnits) || parsedUnits <= 0) {
+        throw new Error("Units used must be a positive whole number.");
+      }
+      return hemoraFetch<TransfusionLog>("/api/hemora/transfusions", {
+        method: "POST",
+        body: {
+          patientRef: trimmedRef,
+          bloodGroup: txBloodGroup,
+          component: txComponent,
+          unitsUsed: parsedUnits,
+          vitalsStable: txVitalsStable,
+          notes: txNotes.trim() || undefined,
+        },
+      });
+    },
+    onSuccess: () => {
+      setShowTransfusionForm(false);
+      setTxPatientRef("");
+      setTxBloodGroup("O_POS");
+      setTxComponent("WHOLE_BLOOD");
+      setTxUnitsUsed("1");
+      setTxVitalsStable(true);
+      setTxNotes("");
+      queryClient.invalidateQueries({ queryKey: ["transfusions"] });
+    },
+    onError: (err: any) => Alert.alert("Error", err?.message || "Failed to log transfusion"),
+  });
+
   const statusMutation = useMutation({
     mutationFn: ({ id, status }: { id: string; status: "APPROVED" | "REJECTED" }) =>
       hemoraFetch(`/api/hemora/requisitions/${id}/status`, {
@@ -122,6 +174,9 @@ export function ClinicalDashboard() {
   const onRefresh = () => {
     inventoryQuery.refetch();
     requisitionsQuery.refetch();
+    if (canReadTransfusions) {
+      transfusionsQuery.refetch();
+    }
   };
 
   const stockStrip = useMemo(() => {
@@ -177,7 +232,11 @@ export function ClinicalDashboard() {
     <Screen
       refreshControl={
         <RefreshControl
-          refreshing={inventoryQuery.isRefetching || requisitionsQuery.isRefetching}
+          refreshing={
+            inventoryQuery.isRefetching ||
+            requisitionsQuery.isRefetching ||
+            transfusionsQuery.isRefetching
+          }
           onRefresh={onRefresh}
           tintColor={Colors.primary}
         />
@@ -455,6 +514,209 @@ export function ClinicalDashboard() {
           );
         })
       )}
+
+      {canReadTransfusions ? (
+        <>
+          <SectionHeader
+            title="Transfusion Logs"
+            subtitle="Recent administered units and vitals status"
+            actionLabel={
+              canCreateTransfusion
+                ? showTransfusionForm
+                  ? "Close"
+                  : "+ Log Transfusion"
+                : undefined
+            }
+            onAction={
+              canCreateTransfusion
+                ? () => setShowTransfusionForm((v) => !v)
+                : undefined
+            }
+          />
+
+          {canCreateTransfusion && showTransfusionForm ? (
+            <Card elevated style={styles.form}>
+              <View style={styles.rowBetween}>
+                <Text style={Typography.subheading}>Log Transfusion</Text>
+                <Badge label="Recorded" tone="success" />
+              </View>
+
+              <Input
+                label="Patient Reference"
+                value={txPatientRef}
+                onChangeText={setTxPatientRef}
+                placeholder="e.g. PAT-2026-0412"
+              />
+
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Blood Group</Text>
+                <View style={styles.chipRow}>
+                  {ALL_BLOOD_GROUPS.map((bg) => (
+                    <Pressable
+                      key={bg}
+                      onPress={() => setTxBloodGroup(bg)}
+                      style={[styles.chip, bg === txBloodGroup && styles.chipActive]}
+                    >
+                      <Text
+                        style={[
+                          styles.chipText,
+                          bg === txBloodGroup && styles.chipTextActive,
+                        ]}
+                      >
+                        {BLOOD_GROUP_LABELS[bg]}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Component</Text>
+                <View style={styles.chipRow}>
+                  {ALL_COMPONENTS.map((comp) => (
+                    <Pressable
+                      key={comp}
+                      onPress={() => setTxComponent(comp)}
+                      style={[styles.chip, comp === txComponent && styles.chipActive]}
+                    >
+                      <Text
+                        style={[
+                          styles.chipText,
+                          comp === txComponent && styles.chipTextActive,
+                        ]}
+                      >
+                        {COMPONENT_LABELS[comp]}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+
+              <Input
+                label="Units Used"
+                value={txUnitsUsed}
+                onChangeText={setTxUnitsUsed}
+                keyboardType="number-pad"
+                placeholder="e.g. 1"
+              />
+
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Post-Transfusion Vitals</Text>
+                <View style={styles.chipRow}>
+                  <Pressable
+                    onPress={() => setTxVitalsStable(true)}
+                    style={[
+                      styles.chip,
+                      txVitalsStable && {
+                        backgroundColor: Colors.success,
+                        borderColor: Colors.success,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        txVitalsStable && styles.chipTextActive,
+                      ]}
+                    >
+                      Stable
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setTxVitalsStable(false)}
+                    style={[
+                      styles.chip,
+                      !txVitalsStable && styles.chipDangerActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        !txVitalsStable && styles.chipTextActive,
+                      ]}
+                    >
+                      Unstable / Reaction
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              <Input
+                label="Clinical Notes (optional)"
+                value={txNotes}
+                onChangeText={setTxNotes}
+                placeholder="Observations or adverse reaction notes"
+                multiline
+              />
+
+              <Button
+                title="Save Transfusion Log"
+                icon="checkmark-done-outline"
+                onPress={() => transfusionMutation.mutate()}
+                loading={transfusionMutation.isPending}
+              />
+            </Card>
+          ) : null}
+
+          {transfusionsQuery.error ? (
+            <ErrorBanner
+              message={transfusionsQuery.error.message}
+              onRetry={() => transfusionsQuery.refetch()}
+            />
+          ) : (transfusionsQuery.data ?? []).length === 0 ? (
+            <EmptyState
+              icon="pulse-outline"
+              title="No transfusion logs yet"
+              subtitle={
+                canCreateTransfusion
+                  ? "Tap + Log Transfusion to record an administered unit."
+                  : "Transfusion records will appear here once logged."
+              }
+            />
+          ) : (
+            (transfusionsQuery.data ?? []).slice(0, 15).map((log) => (
+              <Card key={log.id} style={styles.reqCard}>
+                <View style={styles.rowBetween}>
+                  <View style={styles.reqHeaderLeft}>
+                    <BloodGroupPill bloodGroup={log.bloodGroup} size="sm" />
+                    <Text style={styles.reqUnits}>
+                      {log.unitsUsed} {log.unitsUsed === 1 ? "unit" : "units"}
+                    </Text>
+                  </View>
+                  <Badge
+                    label={log.vitalsStable ? "Vitals Stable" : "Unstable"}
+                    tone={log.vitalsStable ? "success" : "danger"}
+                    dot
+                  />
+                </View>
+
+                <View style={styles.reqMetaRow}>
+                  <Badge label={COMPONENT_LABELS[log.component] || log.component} tone="info" />
+                  <Text style={styles.componentText} numberOfLines={1}>
+                    Ref: {log.patientRef}
+                  </Text>
+                </View>
+
+                {log.notes ? (
+                  <Text style={styles.meta} numberOfLines={2}>
+                    {log.notes}
+                  </Text>
+                ) : null}
+
+                <View style={styles.detailRow}>
+                  <Ionicons name="medkit-outline" size={13} color={Colors.textMuted} />
+                  <Text style={styles.meta} numberOfLines={1}>
+                    {log.staff?.name ? `${log.staff.name} (${log.staff.role})` : "Clinical staff"}
+                    {log.createdAt
+                      ? ` • ${new Date(log.createdAt).toLocaleDateString()}`
+                      : ""}
+                  </Text>
+                </View>
+              </Card>
+            ))
+          )}
+        </>
+      ) : null}
     </Screen>
   );
 }

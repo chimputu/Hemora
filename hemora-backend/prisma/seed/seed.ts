@@ -26,61 +26,71 @@ async function main() {
     // ── Facilities ──
     const generalHospital = await prisma.facility.upsert({
         where: { id: "facility-general-hospital" },
-        update: {},
+        update: { latitude: -15.7691, longitude: 28.1814 },
         create: {
             id: "facility-general-hospital",
             name: "Kafue General Hospital",
             type: "Hospital",
             address: "Plot 45, Kafue Road, Lusaka",
             phone: "+260 211 234 567",
+            latitude: -15.7691,
+            longitude: 28.1814,
         },
     });
 
     const ubongoHospital = await prisma.facility.upsert({
         where: { id: "facility-ubongo" },
-        update: {},
+        update: { latitude: -15.4067, longitude: 28.3167 },
         create: {
             id: "facility-ubongo",
             name: "Ubongo Hospital",
             type: "Hospital",
             address: "Ubongo Road, Lusaka",
             phone: "+260 211 345 678",
+            latitude: -15.4067,
+            longitude: 28.3167,
         },
     });
 
     const bloodBank = await prisma.facility.upsert({
         where: { id: "facility-blood-bank" },
-        update: {},
+        update: { latitude: -15.4326, longitude: 28.3133 },
         create: {
             id: "facility-blood-bank",
             name: "National Blood Transfusion Service",
             type: "Blood Bank",
             address: "Ridgway, Lusaka",
             phone: "+260 211 456 789",
+            latitude: -15.4326,
+            longitude: 28.3133,
         },
     });
 
     const ruralClinic = await prisma.facility.upsert({
         where: { id: "facility-rural-clinic" },
-        update: {},
+        update: { latitude: -16.8089, longitude: 26.9875 },
         create: {
             id: "facility-rural-clinic",
             name: "Choma Rural Health Clinic",
             type: "Clinic",
             address: "Choma District, Southern Province",
             phone: "+260 213 123 456",
+            latitude: -16.8089,
+            longitude: 26.9875,
         },
     });
 
     const kawambwaHospital = await prisma.facility.upsert({
         where: { id: "facility-kawambwa" },
-        update: {},
+        update: { latitude: -9.7915, longitude: 29.0791 },
         create: {
             id: "facility-kawambwa",
             name: "Kawambwa General Hospital",
             type: "Hospital",
             address: "Kawambwa District, Luapula Province",
             phone: "+260772231300",
+            latitude: -9.7915,
+            longitude: 29.0791,
         },
     });
 
