@@ -31,6 +31,59 @@ function invalidateCache(pattern: string) {
     }
 }
 
+const BLOOD_GROUP_LABELS: Record<BloodGroup, string> = {
+    A_POS: "A+", A_NEG: "A-",
+    B_POS: "B+", B_NEG: "B-",
+    AB_POS: "AB+", AB_NEG: "AB-",
+    O_POS: "O+", O_NEG: "O-",
+};
+
+async function notifyManagersOfLowStock(
+    bloodGroup: BloodGroup,
+    component: BloodComponent,
+    units: number,
+    minThreshold: number
+) {
+    if (units >= minThreshold) return;
+    try {
+        const relatedId = `low-stock:${bloodGroup}:${component}`;
+        const label = BLOOD_GROUP_LABELS[bloodGroup] || bloodGroup;
+        const componentLabel = component.replace(/_/g, " ");
+
+        const managers = await prisma.user.findMany({
+            where: { role: { in: ["MANAGER", "ADMIN"] } },
+            select: { id: true },
+        });
+        if (managers.length === 0) return;
+
+        // Avoid spamming if a manager/admin already has an identical unread low-stock alert
+        const existingUnread = await prisma.notification.findMany({
+            where: {
+                userId: { in: managers.map((m) => m.id) },
+                type: NotificationType.SYSTEM,
+                isRead: false,
+                relatedId,
+            },
+            select: { userId: true },
+        });
+        const alreadyNotified = new Set(existingUnread.map((n) => n.userId));
+        const toNotify = managers.filter((m) => !alreadyNotified.has(m.id));
+        if (toNotify.length === 0) return;
+
+        await prisma.notification.createMany({
+            data: toNotify.map((m) => ({
+                userId: m.id,
+                title: `Low Stock Alert: ${label} (${componentLabel})`,
+                message: `Current stock is ${units} units, below the minimum threshold of ${minThreshold} units.`,
+                type: NotificationType.SYSTEM,
+                relatedId,
+            })),
+        });
+    } catch (err) {
+        console.error("[Inventory] Failed to send low-stock alerts:", err);
+    }
+}
+
 // 1. GET Blood Inventory (with component support)
 router.get("/inventory", requirePermission({ inventory: ["read"] }), async (_req, res) => {
     try {
@@ -81,6 +134,9 @@ router.post("/inventory", requirePermission({ inventory: ["update"] }), async (r
         });
 
         invalidateCache("dashboard");
+        if (upserted.units < upserted.minThreshold) {
+            await notifyManagersOfLowStock(upserted.bloodGroup, upserted.component, upserted.units, upserted.minThreshold);
+        }
         res.json(upserted);
     } catch (error) {
         console.error(error);
@@ -108,6 +164,9 @@ router.patch("/inventory/:bloodGroup", requirePermission({ inventory: ["update"]
         });
 
         invalidateCache("dashboard");
+        if (updated.units < updated.minThreshold) {
+            await notifyManagersOfLowStock(updated.bloodGroup, updated.component, updated.units, updated.minThreshold);
+        }
         res.json(updated);
     } catch (error) {
         console.error(error);
@@ -201,10 +260,11 @@ router.patch("/requisitions/:id/status", requirePermission({ requisition: ["appr
         const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
         const { status } = req.body as { status: RequisitionStatus };
 
-        const updated = await prisma.$transaction(async (tx) => {
+        const { updated, updatedStock } = await prisma.$transaction(async (tx) => {
             const record = await tx.requisition.findUnique({ where: { id } });
             if (!record) throw new Error("Requisition not found");
 
+            let updatedStock: { bloodGroup: BloodGroup; component: BloodComponent; units: number; minThreshold: number } | null = null;
             if (status === "DISPATCHED" && record.status !== "DISPATCHED") {
                 const stock = await tx.bloodInventory.findUnique({
                     where: { bloodGroup_component: { bloodGroup: record.bloodGroup, component: record.component } },
@@ -212,7 +272,7 @@ router.patch("/requisitions/:id/status", requirePermission({ requisition: ["appr
                 if (!stock || stock.units < record.unitsNeeded) {
                     throw new Error(`Insufficient ${record.bloodGroup} ${record.component} stock`);
                 }
-                await tx.bloodInventory.update({
+                updatedStock = await tx.bloodInventory.update({
                     where: { id: stock.id },
                     data: { units: { decrement: record.unitsNeeded } },
                 });
@@ -223,10 +283,14 @@ router.patch("/requisitions/:id/status", requirePermission({ requisition: ["appr
                 data.approvedBy = (req as AuthenticatedRequest).user?.id || null;
                 data.approvedAt = new Date();
             }
-            return tx.requisition.update({ where: { id }, data });
+            const updatedReq = await tx.requisition.update({ where: { id }, data });
+            return { updated: updatedReq, updatedStock };
         });
 
         invalidateCache("dashboard");
+        if (updatedStock && updatedStock.units < updatedStock.minThreshold) {
+            await notifyManagersOfLowStock(updatedStock.bloodGroup, updatedStock.component, updatedStock.units, updatedStock.minThreshold);
+        }
         res.json(updated);
     } catch (error: any) {
         res.status(400).json({ error: error.message || "Failed to update requisition status" });
@@ -239,7 +303,7 @@ router.post("/requisitions/:id/distribute", requirePermission({ requisition: ["a
     try {
         const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
 
-        const updated = await prisma.$transaction(async (tx) => {
+        const { updated, updatedStock } = await prisma.$transaction(async (tx) => {
             const record = await tx.requisition.findUnique({ where: { id } });
             if (!record) throw new Error("Requisition not found");
 
@@ -253,12 +317,12 @@ router.post("/requisitions/:id/distribute", requirePermission({ requisition: ["a
             if (!stock || stock.units < record.unitsNeeded) {
                 throw new Error(`Insufficient ${record.bloodGroup} ${record.component} stock for distribution`);
             }
-            await tx.bloodInventory.update({
+            const decremented = await tx.bloodInventory.update({
                 where: { id: stock.id },
                 data: { units: { decrement: record.unitsNeeded } },
             });
 
-            return tx.requisition.update({
+            const updatedReq = await tx.requisition.update({
                 where: { id },
                 data: {
                     status: "DISPATCHED",
@@ -266,9 +330,13 @@ router.post("/requisitions/:id/distribute", requirePermission({ requisition: ["a
                     approvedAt: new Date(),
                 },
             });
+            return { updated: updatedReq, updatedStock: decremented };
         });
 
         invalidateCache("dashboard");
+        if (updatedStock.units < updatedStock.minThreshold) {
+            await notifyManagersOfLowStock(updatedStock.bloodGroup, updatedStock.component, updatedStock.units, updatedStock.minThreshold);
+        }
         res.json({ message: "Blood distributed successfully", requisition: updated });
     } catch (error: any) {
         res.status(400).json({ error: error.message || "Failed to distribute blood" });
@@ -283,7 +351,7 @@ router.post("/forecast", requirePermission({ forecast: ["view"] }), async (req, 
         const availableUnits = stock.reduce((sum, s) => sum + s.units, 0);
 
         let predictedDemand = 0;
-        let engine = "XGBoost-FastAPI";
+        let engine = "RandomForest-FastAPI";
 
         try {
             const aiUrl = process.env.AI_SERVICE_URL || "http://localhost:8000";
@@ -301,8 +369,9 @@ router.post("/forecast", requirePermission({ forecast: ["view"] }), async (req, 
                 signal: controller.signal,
             }).finally(() => clearTimeout(timeoutId));
             if (!aiRes.ok) throw new Error("AI offline");
-            const aiData = (await aiRes.json()) as { forecasted_demand_units: number };
+            const aiData = (await aiRes.json()) as { forecasted_demand_units: number; model_type?: string };
             predictedDemand = Math.ceil(aiData.forecasted_demand_units);
+            engine = aiData.model_type ? `${aiData.model_type}-FastAPI` : "RandomForest-FastAPI";
         } catch {
             engine = "Prototype-Heuristic-Fallback";
             const baseline: Record<BloodGroup, number> = {
@@ -333,10 +402,10 @@ router.post("/forecast/all", requirePermission({ forecast: ["view"] }), async (_
     try {
         const aiUrl = process.env.AI_SERVICE_URL || "http://localhost:8000";
         const aiApiKey = process.env.AI_SERVICE_API_KEY || "";
-            
+
         let forecasts: Record<string, number> = {};
-        let engine = "XGBoost-FastAPI";
-            
+        let engine = "RandomForest-FastAPI";
+
         try {
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 2000);
@@ -351,8 +420,9 @@ router.post("/forecast/all", requirePermission({ forecast: ["view"] }), async (_
                 signal: controller.signal,
             }).finally(() => clearTimeout(timeoutId));
             if (!aiRes.ok) throw new Error("AI offline");
-            const aiData = (await aiRes.json()) as { forecasts: Record<string, number> };
+            const aiData = (await aiRes.json()) as { forecasts: Record<string, number>; model_type?: string };
             forecasts = aiData.forecasts;
+            engine = aiData.model_type ? `${aiData.model_type}-FastAPI` : "RandomForest-FastAPI";
         } catch {
             engine = "Prototype-Heuristic-Fallback";
             forecasts = {
@@ -617,6 +687,110 @@ router.get("/campaigns", requirePermission({ campaign: ["read"] }), async (_req,
     } catch (error) {
         console.error(error);
         res.status(500).json({ error: "Failed to load campaigns" });
+    }
+});
+
+// 9.1. POST Auto-Mobilize Donors for a Blood Group Shortage
+router.post("/campaigns/auto-mobilize", requirePermission({ campaign: ["create"] }), async (req: AuthenticatedRequest, res) => {
+    try {
+        const { bloodGroup, deficit, targetUnits, locationName } = req.body as {
+            bloodGroup?: BloodGroup;
+            deficit?: number;
+            targetUnits?: number;
+            locationName?: string;
+        };
+
+        if (!bloodGroup || !ALL_GROUPS.includes(bloodGroup)) {
+            return res.status(400).json({ error: `Valid bloodGroup is required. Must be one of: ${ALL_GROUPS.join(", ")}` });
+        }
+
+        const bloodGroupLabel = BLOOD_GROUP_LABELS[bloodGroup];
+        const parsedDeficit = deficit !== undefined && Number.isFinite(Number(deficit)) && Number(deficit) > 0
+            ? Math.ceil(Number(deficit))
+            : undefined;
+        const parsedTarget = targetUnits !== undefined && Number.isFinite(Number(targetUnits)) && Number(targetUnits) > 0
+            ? Math.ceil(Number(targetUnits))
+            : (parsedDeficit ? Math.max(10, parsedDeficit + 5) : 15);
+        const resolvedLocation = locationName && typeof locationName === "string" && locationName.trim()
+            ? locationName.trim()
+            : "Main Blood Bank / Nearest Facility";
+
+        const campaign = await prisma.campaign.create({
+            data: {
+                title: `Urgent ${bloodGroupLabel} Blood Drive`,
+                description: parsedDeficit
+                    ? `Automated mobilization triggered for a projected ${parsedDeficit}-unit ${bloodGroupLabel} shortage. Please donate if eligible.`
+                    : `Urgent donor mobilization for ${bloodGroupLabel} blood. Please donate if eligible.`,
+                bloodGroup,
+                targetUnits: parsedTarget,
+                status: "ACTIVE",
+                startDate: new Date(),
+                createdBy: req.user!.id,
+                locationName: resolvedLocation,
+                notificationType: "urgent",
+            },
+        });
+
+        const donors = await prisma.user.findMany({
+            where: {
+                role: "DONOR",
+                eligible: true,
+                bloodGroup,
+            },
+            select: { id: true, pushToken: true },
+        });
+
+        let invitedCount = 0;
+        if (donors.length > 0) {
+            await prisma.campaignInvitation.createMany({
+                data: donors.map((donor) => ({
+                    campaignId: campaign.id,
+                    donorId: donor.id,
+                    status: "PENDING",
+                })),
+            });
+            invitedCount = donors.length;
+        }
+
+        let pushSentCount = 0;
+        try {
+            const validTokens = donors
+                .map((d) => d.pushToken)
+                .filter((token): token is string => Boolean(token && Expo.isExpoPushToken(token)));
+
+            if (validTokens.length > 0) {
+                const expoSdk = new Expo();
+                const notifications: ExpoPushMessage[] = validTokens.map((to) => ({
+                    to,
+                    sound: "default",
+                    title: `[URGENT] ${bloodGroupLabel} Blood Needed`,
+                    body: `Urgent blood drive at ${resolvedLocation}. Tap to respond.`,
+                    data: { campaignId: campaign.id, bloodGroup },
+                }));
+                const chunks = expoSdk.chunkPushNotifications(notifications);
+                for (const chunk of chunks) {
+                    await expoSdk.sendPushNotificationsAsync(chunk);
+                }
+                pushSentCount = validTokens.length;
+            }
+        } catch (notifErr) {
+            console.error("[Auto-Mobilize] Push notification error:", notifErr);
+        }
+
+        const campaignWithCount = await prisma.campaign.findUnique({
+            where: { id: campaign.id },
+            include: { _count: { select: { invitations: true } } },
+        });
+
+        invalidateCache("dashboard");
+        res.status(201).json({
+            campaign: campaignWithCount || campaign,
+            invitedCount,
+            pushSentCount,
+        });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: "Failed to auto-mobilize donors" });
     }
 });
 

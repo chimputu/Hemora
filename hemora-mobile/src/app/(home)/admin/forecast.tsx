@@ -1,5 +1,5 @@
 import React from "react";
-import { RefreshControl, StyleSheet, Text, View } from "react-native";
+import { Alert, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ionicons } from "@expo/vector-icons";
 import {
@@ -14,7 +14,9 @@ import {
   StatCard,
 } from "@/components/ui";
 import { hemoraFetch } from "@/lib/api";
-import type { ForecastItem } from "@/types/api";
+import { useAuth } from "@/lib/auth-client";
+import { hasPermission } from "@/lib/permissions";
+import type { BloodGroup, ForecastItem } from "@/types/api";
 import {
   BLOOD_GROUP_LABELS,
   Colors,
@@ -25,11 +27,18 @@ import {
 
 interface ModelInfo {
   model_type?: string;
+  split_strategy?: string;
   mae?: number | null;
   rmse?: number | null;
   r2?: number | null;
   note?: string;
   [key: string]: unknown;
+}
+
+interface AutoMobilizeResponse {
+  campaign?: { id: string; title: string };
+  invitedCount: number;
+  pushSentCount?: number;
 }
 
 function formatMetric(val: number | null | undefined, digits = 2): string {
@@ -38,7 +47,9 @@ function formatMetric(val: number | null | undefined, digits = 2): string {
 }
 
 export default function ForecastAdminScreen() {
+  const { user } = useAuth();
   const queryClient = useQueryClient();
+  const canCreateCampaign = hasPermission(user?.role, "campaign", "create");
 
   const forecastQuery = useQuery({
     queryKey: ["forecast-all"],
@@ -64,6 +75,57 @@ export default function ForecastAdminScreen() {
     },
   });
 
+  const mobilizeMutation = useMutation({
+    mutationFn: (payload: {
+      bloodGroup: BloodGroup;
+      deficit: number;
+      targetUnits: number;
+    }) =>
+      hemoraFetch<AutoMobilizeResponse>("/api/hemora/campaigns/auto-mobilize", {
+        method: "POST",
+        body: payload,
+      }),
+    onSuccess: (data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-counts"] });
+      queryClient.invalidateQueries({ queryKey: ["stats"] });
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      queryClient.invalidateQueries({ queryKey: ["forecast-all"] });
+      const label = BLOOD_GROUP_LABELS[variables.bloodGroup] || variables.bloodGroup;
+      Alert.alert(
+        "Donors Mobilized",
+        `Urgent ${label} drive created. Invited ${data.invitedCount} eligible donor${data.invitedCount === 1 ? "" : "s"}.`
+      );
+    },
+    onError: (err: any) =>
+      Alert.alert(
+        "Mobilization Failed",
+        err?.message || "Could not launch auto-mobilization campaign."
+      ),
+  });
+
+  const confirmMobilize = (item: ForecastItem) => {
+    const label = BLOOD_GROUP_LABELS[item.bloodGroup] || item.bloodGroup;
+    const targetUnits = Math.max(10, item.deficit + 5);
+    Alert.alert(
+      `Mobilize ${label} Donors`,
+      `Create an urgent ${label} blood drive targeting ${targetUnits} units (deficit: ${item.deficit}) and invite all eligible matching donors?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Mobilize Donors",
+          style: "default",
+          onPress: () =>
+            mobilizeMutation.mutate({
+              bloodGroup: item.bloodGroup,
+              deficit: item.deficit,
+              targetUnits,
+            }),
+        },
+      ]
+    );
+  };
+
   const onRefresh = () => {
     forecastQuery.refetch();
     modelInfoQuery.refetch();
@@ -76,7 +138,8 @@ export default function ForecastAdminScreen() {
   const forecasts = forecastQuery.data ?? [];
   const modelInfo = modelInfoQuery.data;
   const engineName = forecasts[0]?.engine || modelInfo?.model_type || "Unknown";
-  const isMlEngine = engineName === "XGBoost-FastAPI";
+  const isMlEngine =
+    engineName.endsWith("-FastAPI") && !engineName.toLowerCase().includes("fallback");
 
   const deficitGroups = forecasts.filter((f) => f.mobilizationRequired);
   const totalDeficit = forecasts.reduce((sum, f) => sum + f.deficit, 0);
@@ -98,7 +161,7 @@ export default function ForecastAdminScreen() {
           <Text style={styles.subtitle}>AI demand vs current stock</Text>
         </View>
         <Badge
-          label={isMlEngine ? "XGBoost-FastAPI" : "Heuristic Fallback"}
+          label={isMlEngine ? engineName : "Heuristic Fallback"}
           tone={isMlEngine ? "success" : "warning"}
         />
       </View>
@@ -136,6 +199,11 @@ export default function ForecastAdminScreen() {
         <Text style={styles.modelType}>
           Engine: {modelInfo?.model_type || engineName}
         </Text>
+        {modelInfo?.split_strategy ? (
+          <Text style={styles.splitStrategy}>
+            Split: {modelInfo.split_strategy}
+          </Text>
+        ) : null}
 
         <View style={styles.metricsRow}>
           <View style={styles.metricBox}>
@@ -270,6 +338,19 @@ export default function ForecastAdminScreen() {
                   <Text style={styles.compareVal}>{item.predictedDemand}</Text>
                 </View>
               </View>
+
+              {item.mobilizationRequired && canCreateCampaign ? (
+                <Button
+                  title="Mobilize Donors"
+                  variant="danger"
+                  onPress={() => confirmMobilize(item)}
+                  loading={
+                    mobilizeMutation.isPending &&
+                    mobilizeMutation.variables?.bloodGroup === item.bloodGroup
+                  }
+                  style={styles.mobilizeBtn}
+                />
+              ) : null}
             </Card>
           );
         })
@@ -296,6 +377,7 @@ const styles = StyleSheet.create({
   modelCard: { gap: Spacing.sm },
   modelTitleRow: { flexDirection: "row", alignItems: "center", gap: Spacing.xs },
   modelType: { fontSize: 13, fontWeight: "600", color: Colors.textSecondary },
+  splitStrategy: { fontSize: 12, color: Colors.textMuted, marginTop: -4 },
   metricsRow: { flexDirection: "row", gap: Spacing.sm },
   metricBox: {
     flex: 1,
@@ -309,6 +391,7 @@ const styles = StyleSheet.create({
   modelNote: { fontSize: 12, color: Colors.warning, lineHeight: 17 },
   statsRow: { flexDirection: "row", gap: Spacing.sm },
   groupCard: { gap: Spacing.sm },
+  mobilizeBtn: { height: 38, marginTop: Spacing.xs },
   groupLeft: { flexDirection: "row", alignItems: "center", gap: Spacing.md, flex: 1 },
   bloodBadge: {
     width: 44,

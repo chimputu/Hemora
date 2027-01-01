@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    name: Backend (Node 22)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hemora-backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: hemora-backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Validate Prisma schema
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hemora
+        run: npx prisma validate --config prisma7.config.ts
+
+      - name: Generate Prisma client
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hemora
+        run: npx prisma generate --config prisma7.config.ts
+
+      - name: Build TypeScript
+        run: npm run build
+
+      - name: Run permission tests
+        run: npx jest src/__tests__/permissions.test.ts
+
+  mobile:
+    name: Mobile (Node 22)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hemora-mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: hemora-mobile/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+  ai:
+    name: AI Service (Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: hemora-ai/requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -r hemora-ai/requirements.txt
+
+      - name: Compile-check Python files
+        run: python -m py_compile hemora-ai/*.py
+
+      - name: Run unit tests
+        run: python -m unittest discover -s hemora-ai -p "test_*.py"

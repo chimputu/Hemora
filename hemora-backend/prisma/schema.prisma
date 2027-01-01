@@ -101,6 +101,7 @@ model Requisition {
   @@index([status])
   @@index([requesterId])
   @@index([facilityId])
+  @@index([bloodGroup, component])
   @@map("requisition")
 }
 
@@ -161,6 +162,7 @@ model CampaignInvitation {
 
   @@index([campaignId])
   @@index([donorId])
+  @@index([donorId, status])
   @@map("campaign_invitation")
 }
 
@@ -177,6 +179,7 @@ model Notification {
 
   @@index([userId])
   @@index([userId, isRead])
+  @@index([userId, isRead, createdAt])
   @@map("notification")
 }
 
