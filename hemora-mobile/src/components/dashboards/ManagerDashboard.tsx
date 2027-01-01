@@ -218,6 +218,13 @@ export function ManagerDashboard() {
             onPress={() => router.push("/(home)/admin/users" as any)}
           />
         ) : null}
+        <QuickActionCard
+          title="System Stats"
+          subtitle="Trends & health"
+          icon="analytics"
+          tone="info"
+          onPress={() => router.push("/(home)/admin/system" as any)}
+        />
       </View>
 
       {/* 7-Day AI Deficit Alerts */}

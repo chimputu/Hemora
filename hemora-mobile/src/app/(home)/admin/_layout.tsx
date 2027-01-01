@@ -32,6 +32,10 @@ export default function AdminLayout() {
         name="users"
         options={{ title: "User Management" }}
       />
+      <Stack.Screen
+        name="system"
+        options={{ title: "System Stats" }}
+      />
     </Stack>
   );
 }

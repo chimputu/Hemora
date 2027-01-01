@@ -154,6 +154,24 @@ export function DonorDashboard() {
         />
       </View>
 
+      <Pressable
+        onPress={() => router.push("/(home)/invitations" as any)}
+        style={({ pressed }) => [{ opacity: pressed ? 0.9 : 1 }]}
+      >
+        <Card style={styles.inviteShortcut}>
+          <View style={styles.inviteIconWrap}>
+            <Ionicons name="mail-unread-outline" size={20} color={Colors.primary} />
+          </View>
+          <View style={styles.inviteTextWrap}>
+            <Text style={styles.inviteTitle}>My Invitations</Text>
+            <Text style={styles.inviteSubtitle}>
+              Accept or decline blood drive invitations
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={Colors.textMuted} />
+        </Card>
+      </Pressable>
+
       {/* Blood Availability Strip */}
       <SectionHeader
         title="Blood Availability"
@@ -325,6 +343,23 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   statsRow: { flexDirection: "row", gap: Spacing.md },
+  inviteShortcut: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.md,
+    padding: Spacing.md + 2,
+  },
+  inviteIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: Radius.md,
+    backgroundColor: Colors.primaryLight,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  inviteTextWrap: { flex: 1, gap: 1 },
+  inviteTitle: { fontSize: 15, fontWeight: "700", color: Colors.text },
+  inviteSubtitle: { fontSize: 12, color: Colors.textMuted },
   stockScroll: {
     gap: Spacing.sm,
     paddingVertical: 2,

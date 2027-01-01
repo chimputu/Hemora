@@ -37,6 +37,13 @@ export default function HomeLayout() {
         }}
       />
       <Tabs.Screen
+        name="search"
+        options={{
+          title: "Search",
+          tabBarIcon: ({ color, size }) => <Ionicons name="search" size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
         name="campaigns"
         options={{
           title: "Campaigns",
@@ -56,6 +63,13 @@ export default function HomeLayout() {
         options={{
           title: "Settings",
           tabBarIcon: ({ color, size }) => <Ionicons name="person-circle" size={size} color={color} />,
+        }}
+      />
+      <Tabs.Screen
+        name="invitations"
+        options={{
+          href: null,
+          title: "My Invitations",
         }}
       />
       <Tabs.Screen

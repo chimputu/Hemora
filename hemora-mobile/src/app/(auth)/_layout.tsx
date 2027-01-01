@@ -18,6 +18,8 @@ export default function AuthLayout() {
       <Stack.Screen name="forgot-password" options={{ title: "Forgot Password" }} />
       <Stack.Screen name="reset-password" options={{ title: "Reset Password" }} />
       <Stack.Screen name="verify-email" options={{ title: "Verify Email" }} />
+      <Stack.Screen name="staff-invitation" options={{ title: "Staff Invitation" }} />
+      <Stack.Screen name="invitation-success" options={{ title: "Confirmed" }} />
     </Stack>
   );
 }
