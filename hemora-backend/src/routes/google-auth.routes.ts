@@ -3,6 +3,7 @@ import { prisma } from "../lib/prisma.js";
 import { verifyGoogleIdToken } from "../lib/google-auth.js";
 import { generateAccessToken } from "../lib/auth-jwt.js";
 import { createRefreshToken } from "../lib/token.js";
+import { authRateLimit } from "../middleware/rate-limit.middleware.js";
 
 const router = Router();
 
@@ -22,7 +23,7 @@ function userSummary(user: any) {
 }
 
 // ── POST /auth/google/verify ──
-router.post("/google/verify", async (req: Request, res: Response) => {
+router.post("/google/verify", authRateLimit(), async (req: Request, res: Response) => {
     try {
         const { id_token } = req.body;
 
@@ -101,6 +102,21 @@ router.post("/google/verify", async (req: Request, res: Response) => {
         });
 
         if (existingUser) {
+            // Check if user is banned before modifying their account
+            let shouldUnban = false;
+            if (existingUser.banned) {
+                if (
+                    existingUser.banExpires &&
+                    existingUser.banExpires <= new Date()
+                ) {
+                    shouldUnban = true;
+                } else {
+                    return res
+                        .status(403)
+                        .json({ error: "Account is suspended" });
+                }
+            }
+
             // Email exists but Google account is not linked
             // Link the Google account to the existing HEMORA user safely
             // Google-verified email means we can trust the email is verified
@@ -115,30 +131,14 @@ router.post("/google/verify", async (req: Request, res: Response) => {
                     },
                     emailVerified: true,
                     image: picture || existingUser.image,
+                    ...(shouldUnban && {
+                        banned: false,
+                        banReason: null,
+                        banExpires: null,
+                    }),
                 },
                 include: { googleAccounts: true },
             });
-
-            // Check if user is banned
-            if (updatedUser.banned) {
-                if (
-                    updatedUser.banExpires &&
-                    updatedUser.banExpires <= new Date()
-                ) {
-                    await prisma.user.update({
-                        where: { id: updatedUser.id },
-                        data: {
-                            banned: false,
-                            banReason: null,
-                            banExpires: null,
-                        },
-                    });
-                } else {
-                    return res
-                        .status(403)
-                        .json({ error: "Account is suspended" });
-                }
-            }
 
             const accessToken = await generateAccessToken(
                 updatedUser.id,

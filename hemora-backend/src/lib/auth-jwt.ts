@@ -3,8 +3,11 @@ import { prisma } from "./prisma.js";
 
 // ── Configuration ──
 
-const JWT_SECRET = process.env.JWT_SECRET || "hemora-dev-jwt-secret-change-in-production";
-const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || "hemora-dev-refresh-secret-change-in-production";
+const JWT_SECRET = process.env.JWT_SECRET || (
+    process.env.NODE_ENV === "production"
+        ? (() => { throw new Error("FATAL: JWT_SECRET must be set in production"); })()
+        : "hemora-dev-jwt-secret-change-in-production"
+);
 
 const ACCESS_TOKEN_EXPIRY = "15m"; // 15 minutes
 const ISSUER = "hemora";
@@ -53,6 +56,7 @@ export async function verifyAccessToken(token: string): Promise<AccessTokenPaylo
         const { payload } = await jwtVerify(token, secret, {
             issuer: ISSUER,
             audience: AUDIENCE,
+            algorithms: ["HS256"],
         });
 
         return {

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import { prisma } from "../lib/prisma.js";
 import { hashPassword, verifyPassword } from "../lib/password.js";
-import { generateAccessToken, verifyAccessToken } from "../lib/auth-jwt.js";
+import { generateAccessToken, verifyAccessToken, extractBearerToken } from "../lib/auth-jwt.js";
 import { createRefreshToken, findValidRefreshToken, revokeRefreshToken, revokeAllUserSessions, rotateRefreshToken } from "../lib/token.js";
 import { authRateLimit } from "../middleware/rate-limit.middleware.js";
 import { sendEmail, passwordResetEmail, emailVerificationEmail, isEmailConfigured } from "../lib/email.js";
@@ -22,7 +22,6 @@ function userSummary(user: any) {
         phoneNumber: user.phoneNumber,
         location: user.location,
         age: user.age,
-        pushToken: user.pushToken,
         eligible: user.eligible,
         facilityId: user.facilityId,
         emailVerified: user.emailVerified,
@@ -35,12 +34,21 @@ router.post("/register", authRateLimit(), async (req: Request, res: Response) =>
         const { email, password, name, bloodGroup, whatsappNumber, phoneNumber, location, age } = req.body;
 
         // Validation
-        if (!email || !password || !name) {
+        if (typeof email !== "string" || typeof password !== "string" || typeof name !== "string" || !email.trim() || !password || !name.trim()) {
             return res.status(400).json({ error: "Email, password, and name are required" });
         }
 
         if (password.length < 8) {
             return res.status(400).json({ error: "Password must be at least 8 characters" });
+        }
+
+        let parsedAge: number | null = null;
+        if (age !== undefined && age !== null && age !== "") {
+            const n = Number(age);
+            if (!Number.isInteger(n) || n < 0 || n > 150) {
+                return res.status(400).json({ error: "Age must be a valid integer between 0 and 150" });
+            }
+            parsedAge = n;
         }
 
         // Normalize email
@@ -60,7 +68,7 @@ router.post("/register", authRateLimit(), async (req: Request, res: Response) =>
         // Create user in a transaction
         const user = await prisma.user.create({
             data: {
-                name,
+                name: name.trim(),
                 email: normalizedEmail,
                 passwordHash,
                 role: "DONOR", // New registrations are always DONOR
@@ -70,7 +78,7 @@ router.post("/register", authRateLimit(), async (req: Request, res: Response) =>
                 whatsappNumber: whatsappNumber || null,
                 phoneNumber: phoneNumber || null,
                 location: location || null,
-                age: age ? parseInt(age, 10) : null,
+                age: parsedAge,
             },
         });
 
@@ -120,7 +128,7 @@ router.post("/login", authRateLimit(), async (req: Request, res: Response) => {
         const { email, password } = req.body;
 
         // Validation
-        if (!email || !password) {
+        if (typeof email !== "string" || typeof password !== "string" || !email.trim() || !password) {
             return res.status(400).json({ error: "Email and password are required" });
         }
 
@@ -379,17 +387,68 @@ router.post("/verify-email", async (req: Request, res: Response) => {
     }
 });
 
+// ── POST /auth/resend-verification ──
+router.post("/resend-verification", authRateLimit(), async (req: Request, res: Response) => {
+    try {
+        const genericMessage = "If an unverified account exists, a verification link was sent";
+        let user = null;
+
+        const bearerToken = extractBearerToken(req.headers.authorization);
+        if (bearerToken) {
+            const payload = await verifyAccessToken(bearerToken);
+            if (!payload) {
+                return res.status(401).json({ error: "Invalid or expired token" });
+            }
+            user = await prisma.user.findUnique({ where: { id: payload.sub } });
+        } else if (typeof req.body?.email === "string" && req.body.email.trim()) {
+            const normalizedEmail = req.body.email.toLowerCase().trim();
+            user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+        } else {
+            return res.status(400).json({ error: "Email or Bearer token is required" });
+        }
+
+        // Always return safe generic success when user is missing or already verified
+        if (!user || user.emailVerified) {
+            return res.json({ message: genericMessage });
+        }
+
+        // Generate new verification token with 24-hour expiry
+        const verifyToken = randomBytes(32).toString("hex");
+        const verifyExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+        await prisma.user.update({
+            where: { id: user.id },
+            data: {
+                emailVerificationToken: verifyToken,
+                emailVerificationExpires: verifyExpires,
+            },
+        });
+
+        const emailContent = emailVerificationEmail(verifyToken);
+        const emailSent = await sendEmail({
+            to: user.email,
+            ...emailContent,
+        });
+
+        if (!emailSent && isEmailConfigured()) {
+            console.error(`[Auth] Failed to resend verification email to ${user.email}`);
+        } else if (!emailSent) {
+            console.log(`[Auth] Verification token for ${user.email}: ${verifyToken} (SMTP not configured, dev mode)`);
+        }
+
+        res.json({ message: genericMessage });
+    } catch (error: any) {
+        console.error("Resend verification error:", error);
+        res.status(500).json({ error: "Internal server error" });
+    }
+});
+
 // ── GET /auth/me ──
 router.get("/me", async (req: Request, res: Response) => {
     try {
-        const authHeader = req.headers.authorization;
-        if (!authHeader) {
-            return res.status(401).json({ error: "Authorization header required" });
-        }
-
-        const token = authHeader.split(" ")[1];
+        const token = extractBearerToken(req.headers.authorization);
         if (!token) {
-            return res.status(401).json({ error: "Token required" });
+            return res.status(401).json({ error: "Authorization header with Bearer token required" });
         }
 
         // Verify token and get user

@@ -36,12 +36,6 @@ model User {
   emailVerificationExpires DateTime?
   passwordResetToken       String?
   passwordResetExpires     DateTime?
-  age                      Int?
-  location                 String?
-  whatsappNumber           String?
-  phoneNumber              String?
-  pushToken                String?
-  avatarUrl                String?
   campaignInvitations      CampaignInvitation[]
   googleAccounts           GoogleAccount[]
   notifications            Notification[]

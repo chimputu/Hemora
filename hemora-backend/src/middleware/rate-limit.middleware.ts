@@ -35,18 +35,22 @@ if (cleanupInterval.unref) {
   cleanupInterval.unref();
 }
 
-export function rateLimit(options?: { windowMs?: number; maxRequests?: number }) {
+let nextLimiterId = 0;
+
+export function rateLimit(options?: { windowMs?: number; maxRequests?: number; prefix?: string }) {
   const windowMs = options?.windowMs ?? 15 * 60 * 1000; // 15 minutes
   const maxRequests = options?.maxRequests ?? 20;
+  const prefix = options?.prefix ?? `limiter-${++nextLimiterId}`;
 
   return (req: Request, _res: Response, next: NextFunction) => {
     const ip = req.ip ?? req.socket.remoteAddress ?? "unknown";
+    const key = `${prefix}:${ip}`;
     const now = Date.now();
 
-    let entry = rateLimitStore.get(ip);
+    let entry = rateLimitStore.get(key);
 
     if (!entry || now > entry.resetTime) {
-      rateLimitStore.set(ip, { count: 1, resetTime: now + windowMs });
+      rateLimitStore.set(key, { count: 1, resetTime: now + windowMs });
       return next();
     }
 

@@ -95,20 +95,42 @@ export async function rotateRefreshToken(
     oldToken: string,
     userId: string
 ): Promise<{ newRawToken: string; reused: boolean } | null> {
-    const existingToken = await findValidRefreshToken(oldToken);
+    const tokenHash = hashRefreshToken(oldToken);
+    const now = new Date();
 
-    if (!existingToken) {
-        // Token not found or already revoked — possible reuse attack
-        // Revoke all sessions for this user as a safety measure
-        await revokeAllUserSessions(userId);
-        return null;
-    }
+    return prisma.$transaction(async (tx) => {
+        // Atomically revoke the old token only if it is currently valid and belongs to this user
+        const revoked = await tx.refreshToken.updateMany({
+            where: {
+                tokenHash,
+                userId,
+                revokedAt: null,
+                expiresAt: { gt: now },
+            },
+            data: { revokedAt: now },
+        });
 
-    // Revoke the old token
-    await revokeRefreshToken(oldToken);
+        if (revoked.count !== 1) {
+            // Token not found, expired, or already revoked — possible reuse attack
+            await tx.refreshToken.updateMany({
+                where: { userId, revokedAt: null },
+                data: { revokedAt: now },
+            });
+            return null;
+        }
 
-    // Create a new token
-    const { rawToken: newRawToken } = await createRefreshToken(userId);
+        const newRawToken = generateRefreshToken();
+        const newTokenHash = hashRefreshToken(newRawToken);
+        const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-    return { newRawToken, reused: false };
+        await tx.refreshToken.create({
+            data: {
+                userId,
+                tokenHash: newTokenHash,
+                expiresAt,
+            },
+        });
+
+        return { newRawToken, reused: false };
+    });
 }

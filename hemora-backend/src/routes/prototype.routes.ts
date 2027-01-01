@@ -59,22 +59,28 @@ router.post("/inventory", requirePermission({ inventory: ["update"] }), async (r
             return res.status(400).json({ error: "bloodGroup, component, and units are required" });
         }
 
+        const parsedUnits = Number(units);
+        if (!Number.isFinite(parsedUnits) || parsedUnits < 0) {
+            return res.status(400).json({ error: "units must be a non-negative number" });
+        }
+
         const upserted = await prisma.bloodInventory.upsert({
             where: { bloodGroup_component: { bloodGroup, component } },
             create: {
                 bloodGroup,
                 component,
-                units: Number(units),
-                minThreshold: minThreshold ? Number(minThreshold) : 10,
+                units: parsedUnits,
+                minThreshold: minThreshold !== undefined ? Number(minThreshold) : 10,
                 expiresAt: expiresAt ? new Date(expiresAt) : null,
             },
             update: {
-                units: Number(units),
+                units: parsedUnits,
                 ...(minThreshold !== undefined && { minThreshold: Number(minThreshold) }),
                 ...(expiresAt !== undefined && { expiresAt: expiresAt ? new Date(expiresAt) : null }),
             },
         });
 
+        invalidateCache("dashboard");
         res.json(upserted);
     } catch (error) {
         console.error(error);
@@ -101,6 +107,7 @@ router.patch("/inventory/:bloodGroup", requirePermission({ inventory: ["update"]
             data: { units: Math.max(0, current.units + Number(delta || 0)) },
         });
 
+        invalidateCache("dashboard");
         res.json(updated);
     } catch (error) {
         console.error(error);
@@ -157,12 +164,17 @@ router.post("/requisitions", requirePermission({ requisition: ["create"] }), asy
                 facilityId?: string;
             };
 
+        const parsedUnits = Number(unitsNeeded);
+        if (!bloodGroup || !Number.isInteger(parsedUnits) || parsedUnits <= 0) {
+            return res.status(400).json({ error: "bloodGroup and a positive integer unitsNeeded are required" });
+        }
+
         const created = await prisma.requisition.create({
             data: {
                 requesterId: req.user!.id,
                 bloodGroup,
                 component: component || "WHOLE_BLOOD",
-                unitsNeeded: Number(unitsNeeded),
+                unitsNeeded: parsedUnits,
                 urgency: urgency || "ROUTINE",
                 patientName: patientName || null,
                 patientRef: patientRef || null,
@@ -175,6 +187,7 @@ router.post("/requisitions", requirePermission({ requisition: ["create"] }), asy
             },
         });
 
+        invalidateCache("dashboard");
         res.status(201).json(created);
     } catch (error) {
         console.error(error);
@@ -213,6 +226,7 @@ router.patch("/requisitions/:id/status", requirePermission({ requisition: ["appr
             return tx.requisition.update({ where: { id }, data });
         });
 
+        invalidateCache("dashboard");
         res.json(updated);
     } catch (error: any) {
         res.status(400).json({ error: error.message || "Failed to update requisition status" });
@@ -254,6 +268,7 @@ router.post("/requisitions/:id/distribute", requirePermission({ requisition: ["a
             });
         });
 
+        invalidateCache("dashboard");
         res.json({ message: "Blood distributed successfully", requisition: updated });
     } catch (error: any) {
         res.status(400).json({ error: error.message || "Failed to distribute blood" });
@@ -464,6 +479,8 @@ router.get("/facilities/:id", requirePermission({ facility: ["read"] }), async (
     }
 });
 
+const VALID_FACILITY_TYPES = ["Hospital", "Clinic", "Blood Bank", "Health Center", "Mobile Unit"];
+
 // 8b. POST Create Facility (ADMIN, MANAGER only)
 router.post("/facilities", requirePermission({ facility: ["create"] }), async (req, res) => {
     try {
@@ -479,9 +496,8 @@ router.post("/facilities", requirePermission({ facility: ["create"] }), async (r
         }
 
         // Validate type
-        const validTypes = ["Hospital", "Clinic", "Blood Bank", "Health Center", "Mobile Unit"];
-        if (!validTypes.includes(type)) {
-            return res.status(400).json({ error: `Invalid type. Must be one of: ${validTypes.join(", ")}` });
+        if (!VALID_FACILITY_TYPES.includes(type)) {
+            return res.status(400).json({ error: `Invalid type. Must be one of: ${VALID_FACILITY_TYPES.join(", ")}` });
         }
 
         const facility = await prisma.facility.create({
@@ -500,6 +516,91 @@ router.post("/facilities", requirePermission({ facility: ["create"] }), async (r
     } catch (error) {
         console.error(error);
         res.status(500).json({ error: "Failed to create facility" });
+    }
+});
+
+// 8c. PUT Update Facility (ADMIN, MANAGER only)
+router.put("/facilities/:id", requirePermission({ facility: ["create"] }), async (req, res) => {
+    try {
+        const facilityId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+        const { name, type, address, phone } = req.body as {
+            name?: string;
+            type?: string;
+            address?: string | null;
+            phone?: string | null;
+        };
+
+        const existing = await prisma.facility.findUnique({ where: { id: facilityId } });
+        if (!existing) {
+            return res.status(404).json({ error: "Facility not found" });
+        }
+
+        if (name !== undefined && (typeof name !== "string" || !name.trim())) {
+            return res.status(400).json({ error: "Name must be a non-empty string" });
+        }
+
+        if (type !== undefined && !VALID_FACILITY_TYPES.includes(type)) {
+            return res.status(400).json({ error: `Invalid type. Must be one of: ${VALID_FACILITY_TYPES.join(", ")}` });
+        }
+
+        const updateData: {
+            name?: string;
+            type?: string;
+            address?: string | null;
+            phone?: string | null;
+        } = {};
+        if (name !== undefined) updateData.name = name.trim();
+        if (type !== undefined) updateData.type = type;
+        if (address !== undefined) updateData.address = address || null;
+        if (phone !== undefined) updateData.phone = phone || null;
+
+        const updated = await prisma.facility.update({
+            where: { id: facilityId },
+            data: updateData,
+        });
+
+        invalidateCache("dashboard");
+        res.json(updated);
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: "Failed to update facility" });
+    }
+});
+
+// 8d. DELETE Facility (ADMIN, MANAGER only)
+router.delete("/facilities/:id", requirePermission({ facility: ["create"] }), async (req, res) => {
+    try {
+        const facilityId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+
+        const deleted = await prisma.$transaction(async (tx) => {
+            const existing = await tx.facility.findUnique({ where: { id: facilityId } });
+            if (!existing) {
+                return null;
+            }
+
+            await tx.user.updateMany({
+                where: { facilityId },
+                data: { facilityId: null },
+            });
+
+            await tx.requisition.updateMany({
+                where: { facilityId },
+                data: { facilityId: null },
+            });
+
+            await tx.facility.delete({ where: { id: facilityId } });
+            return existing;
+        });
+
+        if (!deleted) {
+            return res.status(404).json({ error: "Facility not found" });
+        }
+
+        invalidateCache("dashboard");
+        res.json({ success: true, id: facilityId });
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({ error: "Failed to delete facility" });
     }
 });
 
@@ -556,13 +657,18 @@ router.post("/campaigns", requirePermission({ campaign: ["create"] }), upload.si
             }
         }
 
-        // Parse arrays from comma-separated strings
-        const servicesArray: string[] = services
-            ? services.split(",").map((s: string) => s.trim()).filter(Boolean)
-            : [];
-        const itemsArray: string[] = availableItems
-            ? availableItems.split(",").map((s: string) => s.trim()).filter(Boolean)
-            : [];
+        // Parse arrays from comma-separated strings or JSON string arrays
+        const toStringArray = (val: unknown): string[] => {
+            if (Array.isArray(val)) return val.map((s) => String(s).trim()).filter(Boolean);
+            if (typeof val === "string") return val.split(",").map((s) => s.trim()).filter(Boolean);
+            return [];
+        };
+        const servicesArray = toStringArray(services);
+        const itemsArray = toStringArray(availableItems);
+
+        const parsedTargetUnits = targetUnits !== undefined && targetUnits !== "" ? Number(targetUnits) : 10;
+        const parsedLat = latitude !== undefined && latitude !== "" ? parseFloat(latitude) : null;
+        const parsedLng = longitude !== undefined && longitude !== "" ? parseFloat(longitude) : null;
 
         // Create the campaign with all new fields
         const campaign = await prisma.campaign.create({
@@ -570,15 +676,15 @@ router.post("/campaigns", requirePermission({ campaign: ["create"] }), upload.si
                 title,
                 description: description || null,
                 bloodGroup: bloodGroup || null,
-                targetUnits: targetUnits ? Number(targetUnits) : 10,
+                targetUnits: Number.isFinite(parsedTargetUnits) && parsedTargetUnits > 0 ? parsedTargetUnits : 10,
                 status: "ACTIVE",
                 startDate: startDate ? new Date(startDate) : null,
                 endDate: endDate ? new Date(endDate) : null,
                 createdBy: req.user!.id,
                 imageUrl,
                 locationName: locationName || null,
-                latitude: latitude ? parseFloat(latitude) : null,
-                longitude: longitude ? parseFloat(longitude) : null,
+                latitude: parsedLat !== null && Number.isFinite(parsedLat) ? parsedLat : null,
+                longitude: parsedLng !== null && Number.isFinite(parsedLng) ? parsedLng : null,
                 contactName: contactName || null,
                 contactPhone: contactPhone || null,
                 contactWhatsApp: contactWhatsApp || null,
@@ -598,23 +704,27 @@ router.post("/campaigns", requirePermission({ campaign: ["create"] }), upload.si
             });
         }
 
-        // Send push notifications to all users with pushToken (excluding creator)
+        // Send push notifications to all users with valid Expo pushToken (excluding creator)
         try {
             const usersWithTokens = await prisma.user.findMany({
                 where: { pushToken: { not: null }, id: { not: req.user!.id } },
                 select: { pushToken: true, name: true },
             });
-            if (usersWithTokens.length > 0) {
+            const validUsers = usersWithTokens.filter((u) => u.pushToken && Expo.isExpoPushToken(u.pushToken));
+            if (validUsers.length > 0) {
                 const expoSdk = new Expo();
-                const notifications: ExpoPushMessage[] = usersWithTokens.map((u) => ({
+                const notifications: ExpoPushMessage[] = validUsers.map((u) => ({
                     to: u.pushToken!,
                     sound: "default",
                     title: `[${(notificationType || "info").toUpperCase()}] New Campaign: ${title}`,
                     body: `A new blood drive has been posted at ${locationName || "a nearby location"}. Tap for details.`,
                     data: { campaignId: campaign.id },
                 }));
-                const tickets = expoSdk.sendPushNotificationsAsync(notifications);
-                console.log(`[Campaign] Push notifications sent to ${usersWithTokens.length} users`);
+                const chunks = expoSdk.chunkPushNotifications(notifications);
+                for (const chunk of chunks) {
+                    await expoSdk.sendPushNotificationsAsync(chunk);
+                }
+                console.log(`[Campaign] Push notifications sent to ${validUsers.length} users`);
             }
         } catch (notifErr) {
             console.error("[Campaign] Push notification error:", notifErr);
@@ -729,6 +839,79 @@ router.get("/users", requirePermission({ user: ["list"] }), async (_req, res) =>
     }
 });
 
+// Safe user fields returned by user update endpoints (never expose passwordHash or tokens)
+const SAFE_USER_SELECT = {
+    id: true,
+    name: true,
+    email: true,
+    role: true,
+    bloodGroup: true,
+    phone: true,
+    whatsappNumber: true,
+    phoneNumber: true,
+    location: true,
+    age: true,
+    avatarUrl: true,
+    image: true,
+    eligible: true,
+    facilityId: true,
+    emailVerified: true,
+    createdAt: true,
+    updatedAt: true,
+} as const;
+
+// 11e. PUT Update own profile (any authenticated user) — MUST be registered before PUT /users/:id
+router.put("/users/profile", requireAuth(), (req: any, res: any, next: any) => {
+    const ct = (req.headers["content-type"] || "");
+    if (ct.includes("multipart/form-data")) {
+        upload.single("avatar")(req, res, next);
+    } else {
+        next();
+    }
+}, async (req: AuthenticatedRequest, res) => {
+    try {
+        const userId = req.user!.id;
+        const rawBody = req.body as any;
+        const whatsappNumber = typeof rawBody.whatsappNumber === "string" ? rawBody.whatsappNumber : undefined;
+        const location = typeof rawBody.location === "string" ? rawBody.location : undefined;
+        const ageRaw = rawBody.age;
+        const age = ageRaw !== undefined && ageRaw !== "" ? parseInt(String(ageRaw), 10) : undefined;
+
+        const updateData: any = {};
+        if (whatsappNumber !== undefined) updateData.whatsappNumber = whatsappNumber || null;
+        if (location !== undefined) updateData.location = location || null;
+        if (age !== undefined && !isNaN(age)) updateData.age = age || null;
+
+        if (req.file) {
+            try {
+                const uploadResult = await new Promise<any>((resolve, reject) => {
+                    const stream = cloudinary.uploader.upload_stream(
+                        { folder: "hemora-avatars", width: 300, height: 300, crop: "fill" },
+                        (error: any, result: any) => {
+                            if (error) reject(error);
+                            else resolve(result);
+                        }
+                    );
+                    stream.end(req.file!.buffer);
+                });
+                updateData.avatarUrl = uploadResult.secure_url;
+            } catch (err) {
+                console.error("[Profile] Cloudinary avatar upload failed:", err);
+            }
+        }
+
+        const updated = await prisma.user.update({
+            where: { id: userId },
+            data: updateData,
+            select: SAFE_USER_SELECT,
+        });
+        res.json(updated);
+    } catch (error: any) {
+        console.error("[Profile] Error:", error.message || error);
+        res.status(500).json({ error: "Failed to update profile" });
+    }
+});
+
 // 11c. PUT Update User (Admin only)
 router.put("/users/:id", requireAuth(), requirePermission({ user: ["set-role"] }), async (req: AuthenticatedRequest, res) => {
     try {
@@ -765,6 +948,7 @@ router.put("/users/:id", requireAuth(), requirePermission({ user: ["set-role"] }
         const user = await prisma.user.update({
             where: { id: userId },
             data: updateData,
+            select: SAFE_USER_SELECT,
         });
         res.json(user);
     } catch (error: any) {
@@ -785,62 +969,12 @@ router.delete("/users/:id", requireAuth(), requirePermission({ user: ["delete"] 
         }
 
         await prisma.user.delete({ where: { id: userId } });
+        invalidateCache("dashboard");
         res.json({ success: true, message: "User deleted" });
     } catch (error: any) {
         console.error(error);
         if (error.code === "P2025") return res.status(404).json({ error: "User not found" });
         res.status(500).json({ error: "Failed to delete user" });
-    }
-});
-
-// 11e. PUT Update own profile (any authenticated user) — includes avatar upload via Cloudinary
-router.put("/users/profile", requireAuth(), (req: any, res: any, next: any) => {
-    const ct = (req.headers["content-type"] || "");
-    if (ct.includes("multipart/form-data")) {
-        upload.single("avatar")(req, res, next);
-    } else {
-        next();
-    }
-}, async (req: AuthenticatedRequest, res) => {
-    try {
-        const userId = req.user!.id;
-        const rawBody = req.body as any;
-        const whatsappNumber = typeof rawBody.whatsappNumber === "string" ? rawBody.whatsappNumber : undefined;
-        const location = typeof rawBody.location === "string" ? rawBody.location : undefined;
-        const ageRaw = rawBody.age;
-        const age = ageRaw ? parseInt(String(ageRaw), 10) : undefined;
-
-        const updateData: any = {};
-        if (whatsappNumber !== undefined) updateData.whatsappNumber = whatsappNumber || null;
-        if (location !== undefined) updateData.location = location || null;
-        if (age !== undefined && !isNaN(age)) updateData.age = age || null;
-
-        if (req.file) {
-            try {
-                const uploadResult = await new Promise<any>((resolve, reject) => {
-                    const stream = cloudinary.uploader.upload_stream(
-                        { folder: "hemora-avatars", width: 300, height: 300, crop: "fill" },
-                        (error: any, result: any) => {
-                            if (error) reject(error);
-                            else resolve(result);
-                        }
-                    );
-                    stream.end(req.file!.buffer);
-                });
-                updateData.avatarUrl = uploadResult.secure_url;
-            } catch (err) {
-                console.error("[Profile] Cloudinary avatar upload failed:", err);
-            }
-        }
-
-        const updated = await prisma.user.update({
-            where: { id: userId },
-            data: updateData,
-        });
-        res.json(updated);
-    } catch (error: any) {
-        console.error("[Profile] Error:", error.message || error);
-        res.status(500).json({ error: "Failed to update profile", detail: error.message });
     }
 });
 
@@ -1298,29 +1432,40 @@ router.get("/search", requireAuth(), async (req: AuthenticatedRequest, res) => {
         }
 
         // Search requisitions by patient name, blood group, urgency, and facility name
-        if (!type || type === "requisition") {
-            // Build OR clauses — enums use equality, strings use contains
-            const orClauses: any[] = [
-                { patientName: { contains: q, mode: "insensitive" } },
-                { patientRef: { contains: q, mode: "insensitive" } },
-                { facility: { name: { contains: q, mode: "insensitive" } } },
-            ];
-            // Map common blood group formats to enum values (O+ → O_POS, etc.)
-            const bgMap: Record<string, string> = {
-                "O+": "O_POS", "O-": "O_NEG", "A+": "A_POS", "A-": "A_NEG",
-                "B+": "B_POS", "B-": "B_NEG", "AB+": "AB_POS", "AB-": "AB_NEG",
-            };
-            const enumQ = q.toUpperCase();
-            const mappedBg = bgMap[enumQ];
-            if (mappedBg) {
-                orClauses.push({ bloodGroup: mappedBg });
+        if ((!type || type === "requisition") && (q || location)) {
+            const reqWhere: any = {};
+            const reqAnd: any[] = [];
+            if (q) {
+                // Build OR clauses — enums use equality, strings use contains
+                const orClauses: any[] = [
+                    { patientName: { contains: q, mode: "insensitive" } },
+                    { patientRef: { contains: q, mode: "insensitive" } },
+                    { facility: { name: { contains: q, mode: "insensitive" } } },
+                ];
+                // Map common blood group formats to enum values (O+ → O_POS, etc.)
+                const bgMap: Record<string, string> = {
+                    "O+": "O_POS", "O-": "O_NEG", "A+": "A_POS", "A-": "A_NEG",
+                    "B+": "B_POS", "B-": "B_NEG", "AB+": "AB_POS", "AB-": "AB_NEG",
+                };
+                const enumQ = q.toUpperCase();
+                const mappedBg = bgMap[enumQ];
+                if (mappedBg) {
+                    orClauses.push({ bloodGroup: mappedBg });
+                }
+                // Urgency enum values: ROUTINE, URGENT, EMERGENCY
+                if (["ROUTINE", "URGENT", "EMERGENCY"].includes(enumQ)) {
+                    orClauses.push({ urgency: enumQ });
+                }
+                reqAnd.push({ OR: orClauses });
             }
-            // Urgency enum values: ROUTINE, URGENT, EMERGENCY
-            if (["ROUTINE", "URGENT", "EMERGENCY"].includes(enumQ)) {
-                orClauses.push({ urgency: enumQ });
+            if (location) {
+                reqAnd.push({ facility: { address: { contains: location, mode: "insensitive" } } });
+            }
+            if (reqAnd.length > 0) {
+                reqWhere.AND = reqAnd;
             }
             const requisitions = await prisma.requisition.findMany({
-                where: { OR: orClauses },
+                where: reqWhere,
                 orderBy: { createdAt: "desc" },
                 take: 20,
                 select: {
@@ -1342,21 +1487,29 @@ router.get("/search", requireAuth(), async (req: AuthenticatedRequest, res) => {
         // Search users (ADMIN and MANAGER only)
         if ((!type || type === "user") && (req.user!.role === "ADMIN" || req.user!.role === "MANAGER")) {
             const userWhere: any = {};
+            const userAnd: any[] = [];
             if (q) {
-                userWhere.OR = [
-                    { name: { contains: q, mode: "insensitive" } },
-                    { email: { contains: q, mode: "insensitive" } },
-                    { phone: { contains: q, mode: "insensitive" } },
-                ];
+                userAnd.push({
+                    OR: [
+                        { name: { contains: q, mode: "insensitive" } },
+                        { email: { contains: q, mode: "insensitive" } },
+                        { phone: { contains: q, mode: "insensitive" } },
+                    ],
+                });
             }
             if (role) {
-                userWhere.role = role;
+                userAnd.push({ role });
             }
             if (location) {
-                userWhere.OR = [
-                    { location: { contains: location, mode: "insensitive" } },
-                    { facility: { address: { contains: location, mode: "insensitive" } } },
-                ];
+                userAnd.push({
+                    OR: [
+                        { location: { contains: location, mode: "insensitive" } },
+                        { facility: { address: { contains: location, mode: "insensitive" } } },
+                    ],
+                });
+            }
+            if (userAnd.length > 0) {
+                userWhere.AND = userAnd;
             }
             const users = await prisma.user.findMany({
                 where: userWhere,

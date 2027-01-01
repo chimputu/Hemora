@@ -4,8 +4,9 @@ FastAPI application that serves blood demand predictions.
 """
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
+import hmac
 import os
 
 import model
@@ -30,7 +31,7 @@ def verify_api_key(credentials: HTTPAuthorizationCredentials) -> bool:
     if not expected_key:
         # If no API key is configured, allow access (development mode)
         return True
-    return credentials.credentials == expected_key
+    return hmac.compare_digest(credentials.credentials, expected_key)
 
 def require_api_key(request: Request) -> None:
     """Middleware to require API key authentication on protected endpoints."""
@@ -46,8 +47,8 @@ def require_api_key(request: Request) -> None:
             detail="Missing or invalid authorization header"
         )
     
-    token = auth_header.replace("Bearer ", "")
-    if token != expected_key:
+    token = auth_header.replace("Bearer ", "", 1)
+    if not hmac.compare_digest(token, expected_key):
         raise HTTPException(
             status_code=403,
             detail="Invalid API key"
@@ -55,10 +56,10 @@ def require_api_key(request: Request) -> None:
 
 class PredictRequest(BaseModel):
     blood_group: str
-    lead_time_days: int = 7
+    lead_time_days: int = Field(default=7, ge=1, le=365)
 
 class PredictAllRequest(BaseModel):
-    lead_time_days: int = 7
+    lead_time_days: int = Field(default=7, ge=1, le=365)
 
 # Valid blood groups
 VALID_BLOOD_GROUPS = {"O_POS", "O_NEG", "A_POS", "A_NEG", "B_POS", "B_NEG", "AB_POS", "AB_NEG"}

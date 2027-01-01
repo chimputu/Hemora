@@ -1,5 +1,4 @@
 import {
-    importJWK,
     jwtVerify,
     createRemoteJWKSet,
 } from "jose";
@@ -67,7 +66,7 @@ export async function verifyGoogleIdToken(
             idToken,
             jwks,
             {
-                issuer: GOOGLE_ISSUER,
+                issuer: [GOOGLE_ISSUER, GOOGLE_ISSUER_ALT],
                 audience: expectedAudience,
             },
         );

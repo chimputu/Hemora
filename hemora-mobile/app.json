@@ -1,0 +1,42 @@
+{
+  "expo": {
+    "name": "HEMORA",
+    "slug": "hemora-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "hemora",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.kafiswe.hemoramobile"
+    },
+    "android": {
+      "package": "com.kafiswe.hemoramobile",
+      "edgeToEdgeEnabled": true
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-notifications",
+        {
+          "color": "#A71930"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow HEMORA to access your photos to upload profile avatars and campaign banners."
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
